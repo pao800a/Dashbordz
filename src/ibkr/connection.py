@@ -258,6 +258,7 @@ class AsyncIBAdapter:
                     self._port,
                     clientId=self._client_id,
                     timeout=self._connect_timeout,
+                    readonly=True,  # prevents the order-ID handshake step that TWS blocks in Read-Only API mode  # readonly-guard: allow
                 )
             except Exception as exc:
                 raise IBKRConnectionError(
