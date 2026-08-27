@@ -251,6 +251,15 @@ class AsyncIBAdapter:
         require_ib_async()
 
         async def _connect() -> ConnectionInfo:
+            # Disconnect any previous IB instance so its socket is freed before retrying
+            if self._ib is not None:
+                try:
+                    raw = object.__getattribute__(self._ib, "_ib")
+                    raw.disconnect()
+                except Exception:
+                    pass
+                self._ib = None
+
             ib = IB()
             try:
                 await ib.connectAsync(
@@ -269,13 +278,20 @@ class AsyncIBAdapter:
             self._ib = ReadOnlyIB(ib)
             accounts = list(ib.managedAccounts())
             is_paper = self._port in (7497, 4002)
+
+            # serverVersion is on the internal client object in ib_async
+            try:
+                server_ver = str(ib.client.serverVersion())
+            except Exception:
+                server_ver = "unknown"
+
             return ConnectionInfo(
                 backend="ib_async",
                 backend_version=self._ib_async_version(),
                 host=self._host,
                 port=self._port,
                 client_id=self._client_id,
-                server_version=str(ib.serverVersion()),
+                server_version=server_ver,
                 accounts=accounts,
                 is_paper=is_paper,
                 readonly_acknowledged=self._readonly_ack,
