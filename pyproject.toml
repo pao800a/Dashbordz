@@ -1,0 +1,85 @@
+# Tool configuration only — no [project] table.
+# Install the package with: pip install -r requirements.txt
+# (or add a [project] section and use `pip install -e .` for the cleaner upgrade path)
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "SIM", # flake8-simplify
+    "TCH", # flake8-type-checking
+    "RUF", # ruff-specific
+]
+ignore = [
+    "E501",  # line too long — handled by formatter
+    "SIM108", # ternary operator — sometimes less readable
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B", "SIM"]  # looser rules in tests
+"src/dashboard/app.py" = ["E402"]  # sys.path.insert before imports is intentional
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+no_implicit_reexport = true
+
+[[tool.mypy.overrides]]
+# src/analytics: strict — the math must be type-correct
+module = "src.analytics.*"
+strict = true
+disallow_untyped_defs = true
+disallow_any_generics = true
+
+[[tool.mypy.overrides]]
+# src/ibkr: lenient — vendor types are dynamic and untyped
+module = ["src.ibkr.*", "ib_async.*", "ib_insync.*"]
+ignore_missing_imports = true
+disallow_untyped_defs = false
+
+[[tool.mypy.overrides]]
+module = ["yfinance.*", "streamlit.*", "plotly.*", "pandas_market_calendars.*",
+          "statsmodels.*", "scipy.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-m 'not live' --strict-markers"
+markers = [
+    "live: requires a running TWS/IB Gateway on paper port 7497 (deselected by default)",
+]
+filterwarnings = [
+    "error",
+    "ignore::DeprecationWarning:pkg_resources",
+    "ignore::DeprecationWarning:google.*",
+    "ignore::PendingDeprecationWarning",
+    "ignore::FutureWarning:pandas.*",
+]
+
+[tool.coverage.run]
+source = ["src"]
+omit = ["src/dashboard/*", "src/ibkr/mock.py"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "@overload",
+]

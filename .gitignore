@@ -1,0 +1,70 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+*.pyo
+.Python
+
+# Virtual environments
+.venv/
+venv/
+env/
+.env
+ENV/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# Testing / coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Mypy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Ruff
+.ruff_cache/
+
+# Local secrets
+.env
+.env.local
+.env.*.local
+
+# Cache (stored outside the repo in %LOCALAPPDATA%\Dashbordz\cache by default;
+# guard against anyone who points CACHE_DIR back inside the repo)
+data/cache/
+data/*.parquet
+
+# Claude hooks log
+.claude/hooks/no_orders.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Distribution
+MANIFEST

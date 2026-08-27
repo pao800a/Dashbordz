@@ -1,0 +1,29 @@
+# ── IBKR connectivity ────────────────────────────────────────────────────────
+# ib_async is the maintained successor to ib_insync (original author passed
+# away in 2024; ib_async continues under the same API surface).
+# requires_python >= 3.10, classifiers through 3.14.
+ib_async>=2.1.0
+
+# ── Data / numerics ──────────────────────────────────────────────────────────
+# pandas <3 is required because statsmodels 0.15 declares >=1.4,!=2.1.0 with
+# no explicit upper bound and has not been tested against pandas 3.x.
+pandas>=2.2,<3
+numpy>=1.26
+statsmodels>=0.15
+scipy>=1.11
+
+# ── Visualisation & dashboard ────────────────────────────────────────────────
+plotly>=6.0
+streamlit>=1.60
+
+# ── Storage ──────────────────────────────────────────────────────────────────
+pyarrow>=15
+
+# ── Config / env ─────────────────────────────────────────────────────────────
+python-dotenv>=1.0
+
+# ── Fallback price source ────────────────────────────────────────────────────
+yfinance>=0.2.60
+
+# ── Calendar (optional — staleness check falls back to weekday heuristic) ────
+pandas_market_calendars>=4.3
