@@ -328,12 +328,69 @@ class AsyncIBAdapter:
     # ── Data methods ──────────────────────────────────────────────────────────
 
     def positions(self) -> pd.DataFrame:
-        from src.ibkr.portfolio import positions_frame
-        return positions_frame(self)
+        """Fetch positions directly from ib_async (no portfolio.py delegation)."""
+        async def _fetch() -> pd.DataFrame:
+            raw_positions = await self._ib.reqPositionsAsync()
+            if not raw_positions:
+                return pd.DataFrame()
+
+            # Try portfolio() for market values (populated after account update subscription)
+            portfolio_items = {
+                item.contract.symbol: item
+                for item in (self._ib.portfolio() or [])
+            }
+
+            rows = []
+            for p in raw_positions:
+                c = p.contract
+                sym = c.symbol
+                item = portfolio_items.get(sym)
+                mkt_price = item.marketPrice if item else float("nan")
+                mkt_val   = item.marketValue if item else p.position * p.avgCost
+                unreal    = item.unrealizedPNL if item else float("nan")
+                real      = item.realizedPNL if item else float("nan")
+                rows.append({
+                    "symbol":             sym,
+                    "con_id":             c.conId,
+                    "sec_type":           c.secType,
+                    "stock_type":         getattr(c, "stockType", ""),
+                    "currency":           c.currency,
+                    "exchange":           c.exchange,
+                    "primary_exchange":   getattr(c, "primaryExch", ""),
+                    "local_symbol":       getattr(c, "localSymbol", sym),
+                    "multiplier":         float(c.multiplier) if c.multiplier else 1.0,
+                    "position":           p.position,
+                    "avg_cost":           p.avgCost,
+                    "market_price":       mkt_price,
+                    "market_value":       mkt_val,
+                    "market_value_base":  mkt_val,   # FX conversion handled later if needed
+                    "unrealized_pnl":     unreal,
+                    "realized_pnl":       real,
+                    "account":            p.account,
+                })
+
+            if not rows:
+                return pd.DataFrame()
+            df = pd.DataFrame(rows).set_index("symbol")
+            df = df[~df.index.duplicated(keep="first")]
+            return df
+
+        return self._runtime.submit(_fetch(), timeout=self._request_timeout)
 
     def account_summary(self) -> pd.DataFrame:
-        from src.ibkr.portfolio import account_summary_frame
-        return account_summary_frame(self)
+        """Fetch account summary tags directly from ib_async."""
+        async def _fetch() -> pd.DataFrame:
+            tags = "NetLiquidation,TotalCashValue,AvailableFunds,GrossPositionValue"
+            items = await self._ib.reqAccountSummaryAsync(groupName="All", tags=tags)
+            if not items:
+                return pd.DataFrame()
+            rows = [
+                {"account": v.account, "tag": v.tag, "value": v.value, "currency": v.currency}
+                for v in items
+            ]
+            return pd.DataFrame(rows)
+
+        return self._runtime.submit(_fetch(), timeout=self._request_timeout)
 
     def qualify(self, specs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         from src.ibkr._backend import Stock, Contract, require_ib_async
