@@ -75,6 +75,8 @@ def cumulative_returns_chart(
         title=title,
         yaxis_title="Cumulative Return (%)",
         xaxis_title="",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        showlegend=True,
         **_base_layout(),
     )
     return fig
@@ -110,15 +112,53 @@ def underwater_chart(returns: pd.Series, title: str = "Drawdown") -> go.Figure:
 # ── Weights treemap ────────────────────────────────────────────────────────────
 
 
-def weights_treemap(weights: pd.Series, title: str = "Portfolio Weights") -> go.Figure:
-    """Treemap of portfolio weights."""
+def _treemap_color(w: float, w_min: float, w_max: float) -> str:
+    """Per-cell colour for the weights treemap.
+
+    In-range [w_min, w_max]: blue shades.
+    Out-of-range: red shades — pink near the boundary, dark red far from it.
+    """
+    _PINK     = (255, 180, 180)
+    _DARK_RED = (139,   0,   0)
+    _LT_BLUE  = (173, 216, 230)
+    _MD_BLUE  = ( 70, 130, 180)
+
+    if w < w_min:
+        t = max(0.0, w / w_min)          # 0 at w=0 (darkest), 1 at boundary
+        lo, hi = _DARK_RED, _PINK
+    elif w > w_max:
+        t = max(0.0, 1.0 - (w - w_max) / w_max)  # 1 at boundary (pink), 0 far above
+        lo, hi = _DARK_RED, _PINK
+    else:
+        t = (w - w_min) / (w_max - w_min)  # 0 = light blue, 1 = mid blue
+        lo, hi = _LT_BLUE, _MD_BLUE
+
+    r = int(lo[0] + t * (hi[0] - lo[0]))
+    g = int(lo[1] + t * (hi[1] - lo[1]))
+    b = int(lo[2] + t * (hi[2] - lo[2]))
+    return f"rgb({r},{g},{b})"
+
+
+def weights_treemap(
+    weights: pd.Series,
+    title: str = "Portfolio Weights",
+    w_min: float = 0.02,
+    w_max: float = 0.055,
+) -> go.Figure:
+    """Treemap of portfolio weights.
+
+    Cells within [w_min, w_max] are shown in blue.
+    Cells outside that range (too small or too large) are shown in red shades —
+    pink near the boundary, dark red when far from the healthy range.
+    """
     pos = weights[weights > 0]
+    colors = [_treemap_color(float(w), w_min, w_max) for w in pos]
     fig = go.Figure(go.Treemap(
         labels=pos.index.tolist(),
         parents=[""] * len(pos),
         values=(pos * 100).round(2).tolist(),
         texttemplate="%{label}<br>%{value:.1f}%",
-        marker=dict(colorscale="Blues"),
+        marker=dict(colors=colors),
     ))
     fig.update_layout(title=title, **_base_layout())
     return fig
@@ -146,8 +186,9 @@ def correlation_heatmap(corr: pd.DataFrame, title: str = "Correlation Matrix") -
     ))
     fig.update_layout(
         title=title,
-        xaxis=dict(tickangle=-45),
-        **_base_layout(height=500),
+        xaxis=dict(tickangle=-45, automargin=True),
+        yaxis=dict(automargin=True),
+        **_base_layout(height=max(500, 35 * len(labels) + 120)),
     )
     return fig
 
@@ -161,6 +202,7 @@ def rolling_correlation_chart(
     title: str = "Rolling Correlation (63-day)",
 ) -> go.Figure:
     """Line chart of rolling correlation between candidate and portfolio."""
+    rolling_corr = rolling_corr.dropna()
     fig = go.Figure()
     fig.add_hline(y=0, line=dict(color=_GREY, dash="dash", width=1))
     fig.add_trace(go.Scatter(
@@ -201,11 +243,13 @@ def mctr_chart(
             y=(mctr_after["mctr"] * 100).round(3).tolist(),
             marker_color=_ORANGE,
         ))
+    n = max(len(mctr_before), len(mctr_after) if mctr_after is not None else 0)
     fig.update_layout(
         title=title,
         yaxis_title="MCTR (% of portfolio vol)",
+        xaxis=dict(tickangle=-45, automargin=True),
         barmode="group",
-        **_base_layout(),
+        **_base_layout(height=max(400, 30 * n + 150)),
     )
     return fig
 
@@ -230,7 +274,7 @@ def sweep_chart(
     if not no_harm.empty:
         fig.add_trace(go.Scatter(
             x=no_harm["ann_vol"] * 100,
-            y=no_harm["ann_return_geo"] * 100,
+            y=no_harm["ann_return"] * 100,
             mode="lines",
             name="No-harm range",
             line=dict(color=_GREEN, width=4),
@@ -239,7 +283,7 @@ def sweep_chart(
     # Full sweep path
     fig.add_trace(go.Scatter(
         x=sweep_df["ann_vol"] * 100,
-        y=sweep_df["ann_return_geo"] * 100,
+        y=sweep_df["ann_return"] * 100,
         mode="markers",
         name="Weight sweep",
         marker=dict(
@@ -257,7 +301,7 @@ def sweep_chart(
     w0 = sweep_df.iloc[0]
     fig.add_trace(go.Scatter(
         x=[w0["ann_vol"] * 100],
-        y=[w0["ann_return_geo"] * 100],
+        y=[w0["ann_return"] * 100],
         mode="markers+text",
         name="Current (w=0)",
         marker=dict(symbol="star", size=14, color=_BLUE),
@@ -297,6 +341,38 @@ def contribution_to_corr_chart(
     fig.update_layout(
         title=title,
         xaxis_title="Contribution to Correlation",
-        **_base_layout(height=max(300, 30 * len(sorted_df))),
+        **_base_layout(height=max(300, 32 * len(sorted_df) + 80)),
+    )
+    return fig
+
+
+# ── Internal correlation bar chart ─────────────────────────────────────────────
+
+
+def internal_correlation_chart(
+    internal_corr: pd.Series,
+    title: str = "Internal Correlation (mean |ρ| with other portfolio assets)",
+) -> go.Figure:
+    """Horizontal bar chart of mean absolute pairwise correlation per asset.
+
+    Green = diversifying (low avg |ρ|), red = redundant (high avg |ρ|).
+    """
+    sorted_s = internal_corr.sort_values(ascending=True)
+    colors = [
+        _RED if v > 0.65 else _ORANGE if v > 0.40 else _GREEN
+        for v in sorted_s
+    ]
+    fig = go.Figure(go.Bar(
+        x=sorted_s.values,
+        y=sorted_s.index.tolist(),
+        orientation="h",
+        marker_color=colors,
+        text=[f"{v:.3f}" for v in sorted_s.values],
+        textposition="outside",
+    ))
+    fig.update_layout(
+        title=title,
+        xaxis=dict(title="Mean |ρ|", range=[0.0, 1.05]),
+        **_base_layout(height=max(300, 32 * len(sorted_s) + 80)),
     )
     return fig

@@ -328,67 +328,117 @@ class AsyncIBAdapter:
     # ── Data methods ──────────────────────────────────────────────────────────
 
     def positions(self) -> pd.DataFrame:
-        """Fetch positions directly from ib_async (no portfolio.py delegation)."""
+        """Fetch positions from ib_async cached portfolio data."""
         async def _fetch() -> pd.DataFrame:
-            raw_positions = await self._ib.reqPositionsAsync()
-            if not raw_positions:
-                return pd.DataFrame()
+            # portfolio() returns PortfolioItem objects with market prices/values,
+            # populated automatically after connectAsync subscribes to account updates.
+            port_items = list(self._ib.portfolio() or [])
 
-            # Try portfolio() for market values (populated after account update subscription)
-            portfolio_items = {
-                item.contract.symbol: item
-                for item in (self._ib.portfolio() or [])
-            }
+            # Fall back to positions() if portfolio is empty (e.g. paper account quirk)
+            if not port_items:
+                raw = list(self._ib.positions() or [])
+                if not raw:
+                    return pd.DataFrame()
+                rows = []
+                for p in raw:
+                    c = p.contract
+                    sym = c.symbol
+                    cost_val = p.position * getattr(p, "avgCost", 0.0)
+                    rows.append({
+                        "symbol":           sym,
+                        "con_id":           c.conId,
+                        "sec_type":         c.secType,
+                        "stock_type":       getattr(c, "stockType", ""),
+                        "currency":         c.currency,
+                        "exchange":         c.exchange,
+                        "primary_exchange": getattr(c, "primaryExch", ""),
+                        "local_symbol":     getattr(c, "localSymbol", sym),
+                        "multiplier":       float(c.multiplier) if c.multiplier else 1.0,
+                        "position":         p.position,
+                        "avg_cost":         getattr(p, "avgCost", 0.0),
+                        "market_price":     float("nan"),
+                        "market_value":     cost_val,
+                        "market_value_base": cost_val,
+                        "unrealized_pnl":   float("nan"),
+                        "realized_pnl":     float("nan"),
+                        "account":          p.account,
+                    })
+                seen: dict[str, str] = {}
+                final_symbols: list[str | None] = []
+                for row in rows:
+                    sym, ccy = row["symbol"], row["currency"]
+                    if sym not in seen:
+                        seen[sym] = ccy
+                        final_symbols.append(sym)
+                    elif seen[sym] != ccy:
+                        final_symbols.append(f"{sym}_{ccy}")
+                    else:
+                        final_symbols.append(None)
+                df = pd.DataFrame(rows)
+                df["symbol"] = final_symbols
+                df = df[df["symbol"].notna()].set_index("symbol")
+                return df
 
             rows = []
-            for p in raw_positions:
-                c = p.contract
+            for item in port_items:
+                c = item.contract
                 sym = c.symbol
-                item = portfolio_items.get(sym)
-                mkt_price = item.marketPrice if item else float("nan")
-                mkt_val   = item.marketValue if item else p.position * p.avgCost
-                unreal    = item.unrealizedPNL if item else float("nan")
-                real      = item.realizedPNL if item else float("nan")
                 rows.append({
-                    "symbol":             sym,
-                    "con_id":             c.conId,
-                    "sec_type":           c.secType,
-                    "stock_type":         getattr(c, "stockType", ""),
-                    "currency":           c.currency,
-                    "exchange":           c.exchange,
-                    "primary_exchange":   getattr(c, "primaryExch", ""),
-                    "local_symbol":       getattr(c, "localSymbol", sym),
-                    "multiplier":         float(c.multiplier) if c.multiplier else 1.0,
-                    "position":           p.position,
-                    "avg_cost":           p.avgCost,
-                    "market_price":       mkt_price,
-                    "market_value":       mkt_val,
-                    "market_value_base":  mkt_val,   # FX conversion handled later if needed
-                    "unrealized_pnl":     unreal,
-                    "realized_pnl":       real,
-                    "account":            p.account,
+                    "symbol":           sym,
+                    "con_id":           c.conId,
+                    "sec_type":         c.secType,
+                    "stock_type":       getattr(c, "stockType", ""),
+                    "currency":         c.currency,
+                    "exchange":         c.exchange,
+                    "primary_exchange": getattr(c, "primaryExch", ""),
+                    "local_symbol":     getattr(c, "localSymbol", sym),
+                    "multiplier":       float(c.multiplier) if c.multiplier else 1.0,
+                    "position":         item.position,
+                    "avg_cost":         item.averageCost,
+                    "market_price":     item.marketPrice,
+                    "market_value":     item.marketValue,
+                    "market_value_base": item.marketValue,
+                    "unrealized_pnl":   item.unrealizedPNL,
+                    "realized_pnl":     item.realizedPNL,
+                    "account":          item.account,
                 })
 
             if not rows:
                 return pd.DataFrame()
-            df = pd.DataFrame(rows).set_index("symbol")
-            df = df[~df.index.duplicated(keep="first")]
+            # Disambiguate same-symbol positions from different exchanges/currencies.
+            seen2: dict[str, str] = {}
+            final_symbols2: list[str | None] = []
+            for row in rows:
+                sym, ccy = row["symbol"], row["currency"]
+                if sym not in seen2:
+                    seen2[sym] = ccy
+                    final_symbols2.append(sym)
+                elif seen2[sym] != ccy:
+                    final_symbols2.append(f"{sym}_{ccy}")
+                else:
+                    final_symbols2.append(None)
+            df = pd.DataFrame(rows)
+            df["symbol"] = final_symbols2
+            df = df[df["symbol"].notna()].set_index("symbol")
             return df
 
         return self._runtime.submit(_fetch(), timeout=self._request_timeout)
 
     def account_summary(self) -> pd.DataFrame:
-        """Fetch account summary tags directly from ib_async."""
+        """Fetch account values from ib_async cached account data."""
         async def _fetch() -> pd.DataFrame:
-            tags = "NetLiquidation,TotalCashValue,AvailableFunds,GrossPositionValue"
-            items = await self._ib.reqAccountSummaryAsync(groupName="All", tags=tags)
-            if not items:
-                return pd.DataFrame()
-            rows = [
-                {"account": v.account, "tag": v.tag, "value": v.value, "currency": v.currency}
-                for v in items
+            # accountValues() returns all AccountValue objects cached after connectAsync.
+            _TAGS = {"NetLiquidation", "TotalCashValue", "AvailableFunds", "GrossPositionValue"}
+            values = [
+                v for v in (self._ib.accountValues() or [])
+                if v.tag in _TAGS
             ]
-            return pd.DataFrame(rows)
+            if not values:
+                return pd.DataFrame()
+            return pd.DataFrame([
+                {"account": v.account, "tag": v.tag, "value": v.value, "currency": v.currency}
+                for v in values
+            ])
 
         return self._runtime.submit(_fetch(), timeout=self._request_timeout)
 

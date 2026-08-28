@@ -30,6 +30,7 @@ from src.dashboard.charts import (
     contribution_to_corr_chart,
     correlation_heatmap,
     cumulative_returns_chart,
+    internal_correlation_chart,
     mctr_chart,
     rolling_correlation_chart,
     sweep_chart,
@@ -151,13 +152,20 @@ def _sidebar():
         # Benchmark
         benchmark = st.text_input("Benchmark", value=settings.benchmark).strip().upper()
 
-        # Lookback
+        # Lookback — slider sets a default; date input is the final authority
         lookback = st.slider(
             "Lookback (years)",
             min_value=1.0,
             max_value=10.0,
             value=float(settings.lookback_years),
             step=0.5,
+        )
+        _slider_start = (pd.Timestamp.now().normalize() - timedelta(days=int(lookback * 365))).date()
+        start_date = st.date_input(
+            "Start date",
+            value=_slider_start,
+            max_value=pd.Timestamp.now().date(),
+            help="Set the exact start date for bar data. Overrides the slider above.",
         )
 
         # Risk-free rate
@@ -174,7 +182,7 @@ def _sidebar():
         price_source = st.radio(
             "Price source",
             options=["ibkr", "yfinance"],
-            index=0 if settings.price_source.value.lower() == "ibkr" else 1,
+            index=0,
             horizontal=True,
         )
 
@@ -197,7 +205,7 @@ def _sidebar():
 
         # Fetch buttons
         need_end = pd.Timestamp.now().normalize()
-        need_start = need_end - timedelta(days=int(lookback * 365))
+        need_start = pd.Timestamp(start_date)
 
         col_fetch, col_quick = st.columns(2)
         with col_fetch:
@@ -258,8 +266,20 @@ def _do_fetch(*, need_start, need_end, candidate, benchmark, price_source):
             return
 
     snap = st.session_state.snapshot
-    symbols = list(snap.weights.index) + [candidate, benchmark]
-    symbols = list(dict.fromkeys(symbols))   # deduplicate, preserve order
+    from src.ibkr.portfolio import yfinance_symbol
+    internal_symbols = list(snap.weights.index) + [candidate, benchmark]
+    internal_symbols = list(dict.fromkeys(internal_symbols))
+
+    # Translate each internal symbol to a real yfinance/IBKR ticker.
+    # Build a reverse map so results can be stored under the internal name.
+    fetch_to_internal: dict[str, str] = {}
+    for sym in internal_symbols:
+        yf_sym = yfinance_symbol(sym)
+        # If two internals map to the same yfinance symbol, keep the first mapping
+        # (e.g. MRK_EUR and MRK both mapping to MRK — shouldn't happen in practice)
+        if yf_sym not in fetch_to_internal:
+            fetch_to_internal[yf_sym] = sym
+    symbols = list(fetch_to_internal.keys())
 
     from src.data.cache import BarCache
     cache = BarCache(settings.cache_dir)
@@ -274,7 +294,7 @@ def _do_fetch(*, need_start, need_end, candidate, benchmark, price_source):
     with st.spinner("Fetching historical bars…"):
         try:
             from src.ibkr.market_data import fetch_bars
-            bars_dict, report = fetch_bars(
+            bars_raw, report = fetch_bars(
                 symbols,
                 adapter=adapter,
                 cache=cache,
@@ -284,6 +304,9 @@ def _do_fetch(*, need_start, need_end, candidate, benchmark, price_source):
                 ttl_minutes=settings.cache_ttl_minutes,
                 progress_callback=on_progress,
             )
+            # Remap keys back to internal symbol names so the rest of the app
+            # can look up "MRK_EUR" and find bars originally fetched as "MRK.DE"
+            bars_dict = {fetch_to_internal.get(k, k): v for k, v in bars_raw.items()}
             st.session_state.bars_dict = bars_dict
             st.session_state.fetch_report = report
         except Exception as exc:
@@ -374,13 +397,37 @@ def _tab_overview(params):
     bench_series = bars.get(bench_sym, pd.DataFrame()).get("close")
     if bench_series is not None and len(bench_series) > 1:
         bench_ret = bench_series.pct_change().dropna()
+        bench_ret = bench_ret[bench_ret.index >= port_fixed.index[0]]
     else:
         bench_ret = None
 
-    st.subheader("Cumulative Return")
+    # ── IBKR actual P&L (straight from the broker, no modelling) ────────────────
+    st.subheader("IBKR Reported P&L (open positions)")
+    _total_unreal = float(snap.positions["unrealized_pnl"].fillna(0).sum())
+    _total_real   = float(snap.positions["realized_pnl"].fillna(0).sum())
+    _market_base  = float(snap.positions["market_value_base"].sum())
+    _cost_base    = _market_base - _total_unreal
+    _unreal_pct   = _total_unreal / _cost_base if _cost_base > 0 else 0.0
+    _c1, _c2, _c3 = st.columns(3)
+    _c1.metric("Unrealized P&L",        fmt_dollars(_total_unreal))
+    _c2.metric("Unrealized Return",      fmt_pct(_unreal_pct))
+    _c3.metric("Realized P&L (closed)", fmt_dollars(_total_real))
     st.caption(
-        "Synthetic — fixed current weights applied to all historical dates. "
-        "NOT realised performance. Look-ahead bias applies."
+        "P&L values are as reported by IBKR in the account base currency. "
+        "The synthetic chart below is NOT this number — see the note under the chart."
+    )
+    st.divider()
+
+    # ── Synthetic cumulative return (fixed current weights) ───────────────────
+    st.subheader("Cumulative Return (synthetic)")
+    st.caption(
+        "**Why this differs from your actual return:** this chart applies your "
+        "*current* weights to all historical dates — as if you had always held "
+        "exactly today's portfolio. Stocks you bought recently at already-high "
+        "prices are over-represented in the past, inflating the synthetic return. "
+        "Use the IBKR P&L tiles above for your actual realised performance. "
+        "The risk metrics (vol, correlation, beta, MCTR) are largely unaffected "
+        "by this bias and remain the primary decision-making tools."
     )
     st.plotly_chart(
         cumulative_returns_chart(port_fixed, port_drift, bench_ret),
@@ -439,9 +486,15 @@ def _tab_fit(params):
     from config.settings import RebalanceMode
 
     holdings = [s for s in snap.weights.index if s in bars]
+    missing_bars = [s for s in snap.weights.index if s not in bars]
+    if missing_bars:
+        st.warning(f"No price data fetched for: {', '.join(missing_bars)} — excluded from analytics. "
+                   "Check Diagnostics → Fetch Report for details.")
     bar_frames = {s: bars[s] for s in holdings + [candidate]}
     returns_raw = build_returns_matrix(bar_frames)
-    aligned, _ = align_returns(returns_raw, protect=(candidate,))
+    aligned, align_report_fit = align_returns(returns_raw, protect=(candidate,), min_coverage=0.3)
+    if align_report_fit.dropped:
+        st.warning(f"Dropped from Fit analysis (insufficient history): {', '.join(align_report_fit.dropped)}")
 
     if candidate not in aligned.columns:
         st.warning(f"Candidate {candidate} was dropped during alignment (insufficient history).")
@@ -480,10 +533,34 @@ def _tab_fit(params):
 
     st.divider()
 
-    # Correlation heatmap
+    # Correlation heatmap — extended with a Portfolio column/row
     st.subheader("Correlation Matrix")
     corr_mat = correlation_matrix(aligned)
-    st.plotly_chart(correlation_heatmap(corr_mat), use_container_width=True)
+
+    # Add a "Portfolio" column/row: corr(each_asset, current_portfolio)
+    port_corr_each = aligned.corrwith(port_ret)
+    corr_mat_ext = corr_mat.copy()
+    corr_mat_ext["Portfolio"] = port_corr_each
+    port_row = port_corr_each.copy()
+    port_row["Portfolio"] = 1.0
+    corr_mat_ext.loc["Portfolio"] = port_row
+
+    st.plotly_chart(correlation_heatmap(corr_mat_ext), use_container_width=True)
+
+    # Internal correlation: mean |ρ| of each asset against all other assets
+    n_assets = len(corr_mat)
+    if n_assets > 1:
+        internal_corr = (
+            (corr_mat.abs().sum(axis=1) - 1.0) / (n_assets - 1)
+        ).sort_values(ascending=False)
+        internal_corr.name = "internal_corr"
+        st.subheader("Internal Correlation")
+        st.caption(
+            "Mean absolute pairwise correlation of each asset with all other portfolio assets. "
+            "Higher = more correlated with the rest (potentially redundant). "
+            "Lower = more diversifying."
+        )
+        st.plotly_chart(internal_correlation_chart(internal_corr), use_container_width=True)
 
     # Contribution to correlation
     st.subheader("Contribution to Correlation")
@@ -545,7 +622,9 @@ def _tab_whatif(params):
     holdings = [s for s in snap.weights.index if s in bars]
     bar_frames = {s: bars[s] for s in holdings + [candidate]}
     returns_raw = build_returns_matrix(bar_frames)
-    aligned, _ = align_returns(returns_raw, protect=(candidate,))
+    aligned, align_report_wi = align_returns(returns_raw, protect=(candidate,), min_coverage=0.3)
+    if align_report_wi.dropped:
+        st.warning(f"Dropped from What-if analysis (insufficient history): {', '.join(align_report_wi.dropped)}")
 
     if candidate not in aligned.columns:
         st.warning("Candidate was dropped during alignment.")
