@@ -37,29 +37,35 @@ def _base_layout(**kwargs) -> dict:
 
 
 def cumulative_returns_chart(
-    returns_fixed: pd.Series,
-    returns_drift: pd.Series | None = None,
+    portfolio: pd.Series,
+    candidate: pd.Series | None = None,
     benchmark: pd.Series | None = None,
+    candidate_label: str = "Candidate",
     title: str = "Cumulative Return",
 ) -> go.Figure:
-    """Line chart of cumulative total return."""
+    """Line chart of cumulative total return.
+
+    portfolio: position-weighted daily returns (shares × prices)
+    candidate: standalone daily returns for the candidate ticker
+    benchmark: daily returns for the benchmark index
+    """
     fig = go.Figure()
 
     def _cumret(r: pd.Series) -> pd.Series:
         return (1 + r).cumprod() - 1
 
     fig.add_trace(go.Scatter(
-        x=returns_fixed.index,
-        y=_cumret(returns_fixed) * 100,
-        name="Portfolio (fixed weights)",
+        x=portfolio.index,
+        y=_cumret(portfolio) * 100,
+        name="Portfolio",
         line=dict(color=_BLUE, width=2),
     ))
 
-    if returns_drift is not None:
+    if candidate is not None:
         fig.add_trace(go.Scatter(
-            x=returns_drift.index,
-            y=_cumret(returns_drift) * 100,
-            name="Portfolio (buy & hold)",
+            x=candidate.index,
+            y=_cumret(candidate) * 100,
+            name=candidate_label,
             line=dict(color=_ORANGE, width=1.5, dash="dash"),
         ))
 
@@ -374,5 +380,154 @@ def internal_correlation_chart(
         title=title,
         xaxis=dict(title="Mean |ρ|", range=[0.0, 1.05]),
         **_base_layout(height=max(300, 32 * len(sorted_s) + 80)),
+    )
+    return fig
+
+
+# ── Quarterly comparison bars ──────────────────────────────────────────────────
+
+
+def quarterly_comparison_bars(
+    candidate_vals: pd.Series,
+    reference_vals: pd.Series | None = None,
+    *,
+    candidate_label: str = "Candidate",
+    reference_label: str = "Reference",
+    title: str = "Quarterly Comparison",
+    y_title: str = "",
+    pct: bool = False,
+    zero_line: bool = True,
+) -> go.Figure:
+    """Quarterly metric bar chart.
+
+    Single series (reference_vals=None): bars green/red by sign.
+    Grouped: candidate=orange, reference=blue.
+    pct=True multiplies values by 100 for fractional metrics shown as %.
+    """
+    scale = 100.0 if pct else 1.0
+    fig = go.Figure()
+
+    if reference_vals is None:
+        quarters = candidate_vals.index.tolist()
+        colors = [_GREEN if float(v) >= 0 else _RED for v in candidate_vals.fillna(0)]
+        fig.add_trace(go.Bar(
+            x=quarters,
+            y=(candidate_vals * scale).tolist(),
+            name=candidate_label,
+            marker_color=colors,
+        ))
+        barmode = "relative"
+    else:
+        all_q = sorted(set(candidate_vals.index) | set(reference_vals.index))
+        c = candidate_vals.reindex(all_q) * scale
+        r = reference_vals.reindex(all_q) * scale
+        fig.add_trace(go.Bar(x=all_q, y=c.tolist(), name=candidate_label, marker_color=_ORANGE))
+        fig.add_trace(go.Bar(x=all_q, y=r.tolist(), name=reference_label, marker_color=_BLUE))
+        barmode = "group"
+
+    if zero_line:
+        fig.add_hline(y=0, line=dict(color=_GREY, dash="dash", width=1))
+
+    fig.update_layout(
+        title=title,
+        yaxis_title=y_title,
+        xaxis=dict(tickangle=-45, automargin=True),
+        barmode=barmode,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        **_base_layout(),
+    )
+    return fig
+
+
+# ── Technicals chart ───────────────────────────────────────────────────────────
+
+
+def technicals_chart(
+    prices: pd.Series,
+    *,
+    candidate_label: str = "Price",
+    title: str = "Technical Analysis",
+) -> go.Figure:
+    """Price with 20/50/200-day EMAs, Bollinger Bands (20-day, 2σ), and cross markers."""
+    prices = prices.dropna().sort_index()
+    if len(prices) < 5:
+        return go.Figure()
+
+    ema20 = prices.ewm(span=20, adjust=False).mean()
+    ema50 = prices.ewm(span=50, adjust=False).mean()
+    ema200 = prices.ewm(span=200, adjust=False).mean()
+
+    sma20 = prices.rolling(20).mean()
+    std20 = prices.rolling(20).std(ddof=1)
+    bb_up = (sma20 + 2 * std20).dropna()
+    bb_dn = (sma20 - 2 * std20).dropna()
+
+    diff = ema50 - ema200
+    prev = diff.shift(1)
+    gold_idx = diff.index[(prev.fillna(0) <= 0) & (diff > 0)]
+    death_idx = diff.index[(prev.fillna(0) >= 0) & (diff < 0)]
+
+    fig = go.Figure()
+
+    # Bollinger band fill: upper first, then lower with fill="tonexty"
+    fig.add_trace(go.Scatter(
+        x=bb_up.index.tolist(), y=bb_up.values.tolist(),
+        name="BB Upper (2σ)",
+        line=dict(color="rgba(100,160,255,0.7)", width=1, dash="dot"),
+    ))
+    fig.add_trace(go.Scatter(
+        x=bb_dn.index.tolist(), y=bb_dn.values.tolist(),
+        name="BB Lower (2σ)",
+        fill="tonexty",
+        fillcolor="rgba(100,160,255,0.08)",
+        line=dict(color="rgba(100,160,255,0.7)", width=1, dash="dot"),
+    ))
+
+    # Price (added after BB so it renders on top)
+    fig.add_trace(go.Scatter(
+        x=prices.index.tolist(), y=prices.values.tolist(),
+        name=candidate_label,
+        line=dict(color="#e8e8e8", width=2),
+    ))
+
+    # EMAs
+    fig.add_trace(go.Scatter(
+        x=ema20.index.tolist(), y=ema20.values.tolist(),
+        name="EMA 20", line=dict(color=_GREEN, width=1.5),
+    ))
+    fig.add_trace(go.Scatter(
+        x=ema50.index.tolist(), y=ema50.values.tolist(),
+        name="EMA 50", line=dict(color=_ORANGE, width=2),
+    ))
+    fig.add_trace(go.Scatter(
+        x=ema200.index.tolist(), y=ema200.values.tolist(),
+        name="EMA 200", line=dict(color=_RED, width=2.5),
+    ))
+
+    if len(gold_idx):
+        fig.add_trace(go.Scatter(
+            x=gold_idx.tolist(),
+            y=ema50.loc[gold_idx].values.tolist(),
+            mode="markers",
+            name="Golden Cross",
+            marker=dict(symbol="star", size=16, color="gold",
+                        line=dict(color="#b8860b", width=1)),
+        ))
+    if len(death_idx):
+        fig.add_trace(go.Scatter(
+            x=death_idx.tolist(),
+            y=ema50.loc[death_idx].values.tolist(),
+            mode="markers",
+            name="Death Cross",
+            marker=dict(symbol="x", size=14, color=_RED,
+                        line=dict(color="#8b0000", width=2)),
+        ))
+
+    fig.update_layout(
+        title=title,
+        yaxis_title="Price",
+        xaxis_title="",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        **_base_layout(),
     )
     return fig

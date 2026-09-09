@@ -32,8 +32,10 @@ from src.dashboard.charts import (
     cumulative_returns_chart,
     internal_correlation_chart,
     mctr_chart,
+    quarterly_comparison_bars,
     rolling_correlation_chart,
     sweep_chart,
+    technicals_chart,
     underwater_chart,
     weights_treemap,
 )
@@ -332,7 +334,7 @@ def main():
         st.info("Use the **Fetch data** button in the sidebar to load portfolio data.")
         return
 
-    tabs = st.tabs(["Overview", "Fit", "What-if", "Diagnostics"])
+    tabs = st.tabs(["Overview", "Fit", "What-if", "Comparative", "Technicals", "Diagnostics"])
 
     with tabs[0]:
         _tab_overview(params)
@@ -341,6 +343,10 @@ def main():
     with tabs[2]:
         _tab_whatif(params)
     with tabs[3]:
+        _tab_comparative(params)
+    with tabs[4]:
+        _tab_technicals(params)
+    with tabs[5]:
         _tab_diagnostics(params)
 
 
@@ -373,33 +379,55 @@ def _tab_overview(params):
     st.subheader("Weights")
     st.plotly_chart(weights_treemap(snap.weights), use_container_width=True)
 
-    # Build returns for portfolio
-    from src.analytics.returns import build_returns_matrix, portfolio_return_series, align_returns
-    from config.settings import RebalanceMode
-
-    holdings = [s for s in snap.weights.index if s in bars]
+    # ── Build position-based portfolio returns ────────────────────────────────
+    # Use actual share counts (not percentage weights) so we don't imply daily
+    # rebalancing back to today's allocation.
+    holdings = [s for s in snap.positions.index if s in bars]
     if len(holdings) < 2:
         st.warning("Not enough holdings with price data to compute portfolio returns.")
         return
 
-    bar_frames = {s: bars[s] for s in holdings}
-    returns = build_returns_matrix(bar_frames)
-    aligned, align_report = align_returns(returns, protect=())
-    weights_aligned = snap.weights.reindex(aligned.columns).fillna(0.0)
-    wsum = weights_aligned.sum()
-    if wsum > 0:
-        weights_aligned = weights_aligned / wsum
+    price_frames: dict[str, pd.Series] = {}
+    for s in holdings:
+        close_col = bars[s].get("close") if hasattr(bars[s], "get") else bars[s]["close"]
+        if close_col is not None and len(close_col) > 1:
+            price_frames[s] = close_col
 
-    port_fixed = portfolio_return_series(aligned, weights_aligned, mode=RebalanceMode.FIXED)
-    port_drift = portfolio_return_series(aligned, weights_aligned, mode=RebalanceMode.DRIFT)
+    if len(price_frames) < 2:
+        st.warning("Not enough close price data to compute portfolio returns.")
+        return
+
+    prices_df = pd.DataFrame(price_frames).ffill().dropna()
+    shares = snap.positions["position"].reindex(prices_df.columns).fillna(0.0)
+    port_value = prices_df.dot(shares)
+    port_returns = port_value.pct_change().dropna()
+
+    # Candidate standalone returns (no portfolio weighting)
+    candidate_sym = params["candidate"]
+    cand_returns: pd.Series | None = None
+    if candidate_sym in bars:
+        _cand_close = bars[candidate_sym].get("close") if hasattr(bars[candidate_sym], "get") else bars[candidate_sym]["close"]
+        if _cand_close is not None and len(_cand_close) > 1:
+            _cr = _cand_close.pct_change().dropna()
+            cand_returns = _cr[_cr.index >= port_returns.index[0]]
 
     bench_sym = params["benchmark"]
-    bench_series = bars.get(bench_sym, pd.DataFrame()).get("close")
-    if bench_series is not None and len(bench_series) > 1:
-        bench_ret = bench_series.pct_change().dropna()
-        bench_ret = bench_ret[bench_ret.index >= port_fixed.index[0]]
-    else:
-        bench_ret = None
+    bench_ret: pd.Series | None = None
+    _bench_df = bars.get(bench_sym)
+    if _bench_df is not None and "close" in _bench_df.columns and len(_bench_df) > 1:
+        _br = _bench_df["close"].pct_change().dropna()
+        bench_ret = _br[_br.index >= port_returns.index[0]]
+
+    # Also build an aligned returns matrix for the risk-metrics block below
+    from src.analytics.returns import build_returns_matrix, portfolio_return_series, align_returns
+    from config.settings import RebalanceMode
+    bar_frames = {s: bars[s] for s in holdings}
+    _returns_matrix = build_returns_matrix(bar_frames)
+    aligned, _align_report = align_returns(_returns_matrix, protect=())
+    weights_aligned = snap.weights.reindex(aligned.columns).fillna(0.0)
+    _wsum = weights_aligned.sum()
+    if _wsum > 0:
+        weights_aligned = weights_aligned / _wsum
 
     # ── IBKR actual P&L (straight from the broker, no modelling) ────────────────
     st.subheader("IBKR Reported P&L (open positions)")
@@ -414,28 +442,32 @@ def _tab_overview(params):
     _c3.metric("Realized P&L (closed)", fmt_dollars(_total_real))
     st.caption(
         "P&L values are as reported by IBKR in the account base currency. "
-        "The synthetic chart below is NOT this number — see the note under the chart."
+        "The chart below is NOT this number — see the note under the chart."
     )
     st.divider()
 
-    # ── Synthetic cumulative return (fixed current weights) ───────────────────
-    st.subheader("Cumulative Return (synthetic)")
+    # ── Position-based cumulative return ──────────────────────────────────────
+    st.subheader("Cumulative Return")
     st.caption(
-        "**Why this differs from your actual return:** this chart applies your "
-        "*current* weights to all historical dates — as if you had always held "
-        "exactly today's portfolio. Stocks you bought recently at already-high "
-        "prices are over-represented in the past, inflating the synthetic return. "
-        "Use the IBKR P&L tiles above for your actual realised performance. "
-        "The risk metrics (vol, correlation, beta, MCTR) are largely unaffected "
-        "by this bias and remain the primary decision-making tools."
+        "Reconstructed from today's share counts priced at each historical date "
+        "(buy-and-hold of current positions). This still differs from your actual "
+        "realised return because trades made during the period are not reflected. "
+        "Use the IBKR P&L tiles above for your actual performance. "
+        f"The candidate **{candidate_sym}** is shown as its standalone cumulative "
+        "return — no portfolio weight is assumed."
     )
     st.plotly_chart(
-        cumulative_returns_chart(port_fixed, port_drift, bench_ret),
+        cumulative_returns_chart(
+            port_returns,
+            candidate=cand_returns,
+            benchmark=bench_ret,
+            candidate_label=candidate_sym,
+        ),
         use_container_width=True,
     )
 
     st.subheader("Drawdown")
-    st.plotly_chart(underwater_chart(port_fixed), use_container_width=True)
+    st.plotly_chart(underwater_chart(port_returns), use_container_width=True)
 
     # Quick stats
     from src.analytics.risk_metrics import sharpe, max_drawdown, portfolio_vol, cov_matrix
@@ -443,10 +475,10 @@ def _tab_overview(params):
 
     cov = cov_matrix(aligned, trading_days=252)
     pv = portfolio_vol(weights_aligned, cov)
-    sr = sharpe(port_fixed, rf_annual=params["rf"])
-    ar = ann_return(port_fixed)
-    av = ann_vol(port_fixed)
-    dd = max_drawdown(port_fixed).max_drawdown
+    sr = sharpe(port_returns, rf_annual=params["rf"])
+    ar = ann_return(port_returns)
+    av = ann_vol(port_returns)
+    dd = max_drawdown(port_returns).max_drawdown
 
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Ann. Return", fmt_pct(ar))
@@ -703,6 +735,380 @@ def _tab_whatif(params):
             f"In-sample Sharpe-maximising weight: {best_w:.0%} — "
             "**overfit; not advice** (SE ≈ 0.58 on 756 days)."
         )
+
+
+# ── Tab: Comparative ──────────────────────────────────────────────────────────
+
+
+def _tab_comparative(params):
+    import math
+
+    snap = st.session_state.snapshot
+    bars = st.session_state.bars_dict
+    candidate = params["candidate"]
+    rf = params["rf"]
+    bench_sym = params["benchmark"]
+
+    if snap is None or not bars or candidate not in bars:
+        st.info("Load data first.")
+        return
+
+    from src.analytics.returns import (
+        build_returns_matrix, portfolio_return_series, align_returns, ann_vol,
+    )
+    from src.analytics.fit_metrics import ols_regression, jensens_alpha
+    from src.analytics.risk_metrics import sharpe, sortino, cvar_historical, max_drawdown
+    from config.settings import RebalanceMode
+
+    holdings = [s for s in snap.weights.index if s in bars]
+    include = list(dict.fromkeys(holdings + [candidate] + ([bench_sym] if bench_sym in bars else [])))
+    raw = build_returns_matrix({s: bars[s] for s in include})
+    aligned, _ = align_returns(raw, protect=(candidate,), min_coverage=0.3)
+
+    if candidate not in aligned.columns:
+        st.warning(f"{candidate} was dropped during alignment (insufficient history).")
+        return
+
+    cand_ret = aligned[candidate]
+    holdings_in = [s for s in holdings if s in aligned.columns]
+    weights_al = snap.weights.reindex(holdings_in).fillna(0.0)
+    wsum = weights_al.sum()
+    if wsum > 0:
+        weights_al /= wsum
+
+    port_ret = portfolio_return_series(aligned[holdings_in], weights_al, mode=RebalanceMode.FIXED)
+    bench_ret = aligned[bench_sym] if bench_sym in aligned.columns else None
+
+    # ── Quarterly helpers ─────────────────────────────────────────────────────
+
+    def _qtr_ols(y: pd.Series, x: pd.Series, min_days: int = 15):
+        df2 = pd.concat([y, x], axis=1).dropna()
+        alphas: dict[str, float] = {}
+        betas: dict[str, float] = {}
+        for q_end, grp in df2.groupby(pd.Grouper(freq="QE")):
+            if len(grp) < min_days:
+                continue
+            lbl = f"{q_end.year}-Q{q_end.quarter}"
+            try:
+                res = ols_regression(grp.iloc[:, 0], grp.iloc[:, 1], rf_annual=rf)
+                alphas[lbl] = res.alpha_annual if math.isfinite(res.alpha_annual) else float("nan")
+                betas[lbl]  = res.beta         if math.isfinite(res.beta)         else float("nan")
+            except Exception:
+                alphas[lbl] = betas[lbl] = float("nan")
+        return pd.Series(alphas), pd.Series(betas)
+
+    def _qtr_scalar(r: pd.Series, fn, min_days: int = 15):
+        result: dict[str, float] = {}
+        for q_end, grp in r.dropna().groupby(pd.Grouper(freq="QE")):
+            if len(grp) < min_days:
+                continue
+            lbl = f"{q_end.year}-Q{q_end.quarter}"
+            try:
+                val = float(fn(grp))
+                result[lbl] = val if math.isfinite(val) else float("nan")
+            except Exception:
+                result[lbl] = float("nan")
+        return pd.Series(result)
+
+    sharpe_fn  = lambda r: sharpe(r, rf_annual=rf)
+    sortino_fn = lambda r: sortino(r)
+    cvar_fn    = lambda r: cvar_historical(r, level=0.95)
+    maxdd_fn   = lambda r: max_drawdown(r).max_drawdown
+    vol_fn     = lambda r: ann_vol(r)
+
+    # ── Section A: Quarter-by-quarter metrics ─────────────────────────────────
+    st.subheader(f"Quarter-by-Quarter: {candidate} vs Portfolio")
+
+    al_port, bt_port = _qtr_ols(cand_ret, port_ret)
+    col1, col2 = st.columns(2)
+    with col1:
+        st.plotly_chart(quarterly_comparison_bars(
+            al_port, candidate_label=f"{candidate} α",
+            title="Quarterly Alpha vs Portfolio", y_title="Alpha (ann. %)", pct=True,
+        ), use_container_width=True)
+    with col2:
+        st.plotly_chart(quarterly_comparison_bars(
+            bt_port, candidate_label=f"{candidate} β",
+            title="Quarterly Beta vs Portfolio", y_title="Beta",
+        ), use_container_width=True)
+
+    if bench_ret is not None:
+        st.subheader(f"Quarter-by-Quarter: {candidate} vs {bench_sym}")
+        al_bench, bt_bench = _qtr_ols(cand_ret, bench_ret)
+        col1, col2 = st.columns(2)
+        with col1:
+            st.plotly_chart(quarterly_comparison_bars(
+                al_bench, candidate_label=f"{candidate} α",
+                title=f"Quarterly Alpha vs {bench_sym}", y_title="Alpha (ann. %)", pct=True,
+            ), use_container_width=True)
+        with col2:
+            st.plotly_chart(quarterly_comparison_bars(
+                bt_bench, candidate_label=f"{candidate} β",
+                title=f"Quarterly Beta vs {bench_sym}", y_title="Beta",
+            ), use_container_width=True)
+
+    st.subheader("Sharpe / Sortino / Risk (Quarterly)")
+
+    sharpe_c  = _qtr_scalar(cand_ret, sharpe_fn)
+    sharpe_p  = _qtr_scalar(port_ret,  sharpe_fn)
+    sortino_c = _qtr_scalar(cand_ret, sortino_fn)
+    sortino_p = _qtr_scalar(port_ret,  sortino_fn)
+    cvar_c    = _qtr_scalar(cand_ret, cvar_fn)
+    cvar_p    = _qtr_scalar(port_ret,  cvar_fn)
+    maxdd_c   = _qtr_scalar(cand_ret, maxdd_fn)
+    maxdd_p   = _qtr_scalar(port_ret,  maxdd_fn)
+    vol_c     = _qtr_scalar(cand_ret, vol_fn)
+    vol_p     = _qtr_scalar(port_ret,  vol_fn)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        st.plotly_chart(quarterly_comparison_bars(
+            sharpe_c, sharpe_p, candidate_label=candidate, reference_label="Portfolio",
+            title="Quarterly Sharpe Ratio", y_title="Sharpe",
+        ), use_container_width=True)
+    with col2:
+        st.plotly_chart(quarterly_comparison_bars(
+            sortino_c, sortino_p, candidate_label=candidate, reference_label="Portfolio",
+            title="Quarterly Sortino Ratio", y_title="Sortino",
+        ), use_container_width=True)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        st.plotly_chart(quarterly_comparison_bars(
+            cvar_c, cvar_p, candidate_label=candidate, reference_label="Portfolio",
+            title="Quarterly 95% CVaR (↓ better)", y_title="CVaR (%)", pct=True,
+        ), use_container_width=True)
+    with col2:
+        st.plotly_chart(quarterly_comparison_bars(
+            maxdd_c, maxdd_p, candidate_label=candidate, reference_label="Portfolio",
+            title="Quarterly Max Drawdown (↑ better)", y_title="Max DD (%)", pct=True,
+        ), use_container_width=True)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        st.plotly_chart(quarterly_comparison_bars(
+            vol_c, vol_p, candidate_label=candidate, reference_label="Portfolio",
+            title="Quarterly Ann. Volatility", y_title="Vol (%)", pct=True,
+        ), use_container_width=True)
+    with col2:
+        if bench_ret is not None:
+            ir_vals: dict[str, float] = {}
+            df_ir = pd.concat([cand_ret, bench_ret], axis=1).dropna()
+            for q_end, grp in df_ir.groupby(pd.Grouper(freq="QE")):
+                if len(grp) < 15:
+                    continue
+                lbl = f"{q_end.year}-Q{q_end.quarter}"
+                try:
+                    res = ols_regression(grp.iloc[:, 0], grp.iloc[:, 1], rf_annual=rf)
+                    ir_vals[lbl] = res.appraisal_ratio if math.isfinite(res.appraisal_ratio) else float("nan")
+                except Exception:
+                    ir_vals[lbl] = float("nan")
+            st.plotly_chart(quarterly_comparison_bars(
+                pd.Series(ir_vals), candidate_label=candidate,
+                title=f"Quarterly Appraisal Ratio vs {bench_sym}", y_title="Appraisal Ratio",
+            ), use_container_width=True)
+
+    # ── Section B: Holdings rankings ──────────────────────────────────────────
+    st.divider()
+    st.subheader("Holdings Rankings vs Benchmark")
+
+    if bench_ret is None:
+        st.info(f"Benchmark {bench_sym} not available — load it via Fetch data.")
+    elif not holdings_in:
+        st.info("No holdings with aligned data.")
+    else:
+        metrics_rows: dict[str, dict[str, float]] = {}
+        for sym in holdings_in:
+            h = aligned[sym]
+            try:
+                reg = jensens_alpha(h, bench_ret, rf_annual=rf)
+                alph = reg.alpha_annual if math.isfinite(reg.alpha_annual) else float("nan")
+            except Exception:
+                alph = float("nan")
+            sr = sharpe(h, rf_annual=rf)
+            sot = sortino(h)
+            cv = cvar_historical(h, level=0.95)
+            metrics_rows[sym] = {
+                "alpha":   alph,
+                "sharpe":  sr  if math.isfinite(sr)  else float("nan"),
+                "sortino": sot if math.isfinite(sot) else float("nan"),
+                "cvar_95": cv  if math.isfinite(cv)  else float("nan"),
+            }
+
+        try:
+            c_reg  = jensens_alpha(cand_ret, bench_ret, rf_annual=rf)
+            c_alph = c_reg.alpha_annual if math.isfinite(c_reg.alpha_annual) else float("nan")
+        except Exception:
+            c_alph = float("nan")
+        c_sr  = sharpe(cand_ret, rf_annual=rf)
+        c_sot = sortino(cand_ret)
+        c_cv  = cvar_historical(cand_ret, level=0.95)
+        cand_m = {
+            "alpha":   c_alph,
+            "sharpe":  c_sr  if math.isfinite(c_sr)  else float("nan"),
+            "sortino": c_sot if math.isfinite(c_sot) else float("nan"),
+            "cvar_95": c_cv  if math.isfinite(c_cv)  else float("nan"),
+        }
+
+        hldf = pd.DataFrame(metrics_rows).T
+
+        def _bullet_row(sym: str, val: float, cand_val: float,
+                        hi_better: bool, fmt_fn) -> str:
+            ok = math.isfinite(val) and math.isfinite(cand_val)
+            worse = ok and ((val < cand_val) if hi_better else (val > cand_val))
+            tag = "🔴" if worse else "🟢"
+            return f"- {tag} **{sym}**: {fmt_fn(val)}"
+
+        metric_cfgs = [
+            ("alpha",   "Alpha vs Benchmark", True,  lambda v: f"{v*100:+.2f}%"),
+            ("sharpe",  "Sharpe Ratio",        True,  lambda v: f"{v:.3f}"),
+            ("sortino", "Sortino Ratio",        True,  lambda v: f"{v:.3f}"),
+            ("cvar_95", "95% CVaR",             False, lambda v: f"{v*100:.2f}%"),
+        ]
+
+        for col_name, label, hi_better, fmt_fn in metric_cfgs:
+            st.subheader(f"Rankings: {label}")
+            col_s = (
+                hldf[col_name]
+                .replace([float("inf"), float("-inf")], float("nan"))
+                .dropna()
+                .sort_values(ascending=not hi_better)
+            )
+            if col_s.empty:
+                st.info("Insufficient data.")
+                continue
+            top5 = col_s.head(5)
+            bot5 = col_s.tail(5).iloc[::-1]
+            cv   = cand_m[col_name]
+
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown(f"**Top 5** ({'best' if hi_better else 'lowest risk'})")
+                for sym, val in top5.items():
+                    st.markdown(_bullet_row(sym, val, cv, hi_better, fmt_fn))
+            with c2:
+                st.markdown(f"**Bottom 5** ({'worst' if hi_better else 'highest risk'})")
+                for sym, val in bot5.items():
+                    st.markdown(_bullet_row(sym, val, cv, hi_better, fmt_fn))
+            ref_str = fmt_fn(cv) if math.isfinite(cv) else "N/A"
+            st.caption(f"Reference — {candidate}: {ref_str}  •  🔴 = worse than {candidate}")
+
+    # ── Section C: Correlation clusters ───────────────────────────────────────
+    st.divider()
+    st.subheader(f"Correlation with {candidate}")
+    st.caption(
+        "**Full-period**: Pearson correlation over the entire sample.  "
+        "**Downside**: correlation on days when both the holding and "
+        f"{candidate} had negative returns."
+    )
+
+    if holdings_in:
+        other = aligned[holdings_in]
+        full_corr = other.corrwith(cand_ret).sort_values()
+
+        def _co_neg(a: pd.Series, b: pd.Series) -> float:
+            df2 = pd.concat([a, b], axis=1).dropna()
+            df2.columns = ["a", "b"]
+            sub = df2[(df2["a"] < 0) & (df2["b"] < 0)]
+            return float(sub["a"].corr(sub["b"])) if len(sub) >= 5 else float("nan")
+
+        down_corr = (
+            pd.Series({s: _co_neg(cand_ret, aligned[s]) for s in holdings_in})
+            .dropna()
+            .sort_values()
+        )
+
+        n_fc = min(5, len(full_corr))
+        col1, col2 = st.columns(2)
+        with col1:
+            st.markdown(f"**Top {n_fc} most positive — full-period**")
+            for sym, val in full_corr.tail(n_fc).sort_values(ascending=False).items():
+                st.markdown(f"- **{sym}**: {val:.3f}")
+        with col2:
+            st.markdown(f"**Top {n_fc} most negative — full-period**")
+            for sym, val in full_corr.head(n_fc).items():
+                st.markdown(f"- **{sym}**: {val:.3f}")
+
+        if not down_corr.empty:
+            n_dc = min(5, len(down_corr))
+            col1, col2 = st.columns(2)
+            with col1:
+                st.markdown(f"**Top {n_dc} most positive — downside**")
+                for sym, val in down_corr.tail(n_dc).sort_values(ascending=False).items():
+                    st.markdown(f"- **{sym}**: {val:.3f}")
+            with col2:
+                st.markdown(f"**Top {n_dc} most negative — downside**")
+                for sym, val in down_corr.head(n_dc).items():
+                    st.markdown(f"- **{sym}**: {val:.3f}")
+
+
+# ── Tab: Technicals ───────────────────────────────────────────────────────────
+
+
+def _tab_technicals(params):
+    bars = st.session_state.bars_dict
+    candidate = params["candidate"]
+
+    if not bars or candidate not in bars:
+        st.info(f"No data for **{candidate}**. Load data first.")
+        return
+
+    prices = bars[candidate]["close"].dropna()
+
+    if len(prices) < 5:
+        st.warning("Insufficient price data for technical analysis.")
+        return
+
+    ema20  = prices.ewm(span=20,  adjust=False).mean()
+    ema50  = prices.ewm(span=50,  adjust=False).mean()
+    ema200 = prices.ewm(span=200, adjust=False).mean()
+    sma20  = prices.rolling(20).mean()
+    std20  = prices.rolling(20).std(ddof=1)
+
+    st.subheader(f"Technical Analysis: {candidate}")
+
+    if len(prices) < 200:
+        st.warning(
+            f"Only {len(prices)} trading days available — "
+            "EMA 200 requires a warm-up period; leading values are approximate."
+        )
+
+    # Cross status banner
+    diff_now = float(ema50.iloc[-1] - ema200.iloc[-1])
+    if diff_now > 0:
+        st.success(
+            f"📈 **Golden Cross active** — "
+            f"EMA 50 ({ema50.iloc[-1]:.2f}) is above EMA 200 ({ema200.iloc[-1]:.2f})"
+        )
+    else:
+        st.error(
+            f"📉 **Death Cross active** — "
+            f"EMA 50 ({ema50.iloc[-1]:.2f}) is below EMA 200 ({ema200.iloc[-1]:.2f})"
+        )
+
+    # Key level tiles
+    cur = float(prices.iloc[-1])
+    bb_up_now = float((sma20 + 2 * std20).iloc[-1])
+    bb_dn_now = float((sma20 - 2 * std20).iloc[-1])
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Current Price",  f"{cur:.2f}")
+    c2.metric("EMA 20",  f"{ema20.iloc[-1]:.2f}",  delta=f"{cur - ema20.iloc[-1]:.2f}")
+    c3.metric("EMA 50",  f"{ema50.iloc[-1]:.2f}",  delta=f"{cur - ema50.iloc[-1]:.2f}")
+    c4.metric("EMA 200", f"{ema200.iloc[-1]:.2f}", delta=f"{cur - ema200.iloc[-1]:.2f}")
+
+    c1b, c2b = st.columns(2)
+    c1b.metric("BB Upper (2σ)", f"{bb_up_now:.2f}")
+    c2b.metric("BB Lower (2σ)", f"{bb_dn_now:.2f}")
+
+    st.plotly_chart(
+        technicals_chart(
+            prices,
+            candidate_label=candidate,
+            title=f"{candidate} — Price & Technical Indicators",
+        ),
+        use_container_width=True,
+    )
 
 
 # ── Tab: Diagnostics ──────────────────────────────────────────────────────────
