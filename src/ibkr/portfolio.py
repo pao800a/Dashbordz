@@ -56,9 +56,10 @@ YFINANCE_OVERRIDE: dict[str, str] = {
     "VGEK":     "VGEK.DE",   # Volkswagen ETF – Deutsche Börse
     "XMK9":     "XMK9.DE",   # XMK9 – Deutsche Börse
     "IRE":      "IRE.MI",    # IRE – Milan
-    "MRL":      "MRL.BM",    # MRL – Berlin
+    "MRL":      "MRL.MC",    # MRL – Madrid
+    "UIQK":     "UIQK.F",    # UIQK – Frankfurt
     "XAIX":     "XAIX.DE",   # AI ETF – Deutsche Börse
-    "TTE":      "TTE.P",     # TotalEnergies – Paris
+    "TTE":      "TTE.PA",    # TotalEnergies – Paris
     # Pre-merge source aliases: different IBKR symbol, same underlying as the canonical.
     # These entries are unreachable once TICKER_MERGE_MAP renames them, but are kept here
     # so that if the merge map is ever disabled they still resolve correctly.
@@ -77,7 +78,7 @@ YFINANCE_OVERRIDE: dict[str, str] = {
     "BBVA_EUR": "BBVA.BM",   # BBVA – Berlin (merged into BBVA)
     "JNJ_EUR":  "JNJ.DE",    # J&J – Deutsche Börse (merged into JNJ)
     "MRK_EUR":  "MRK.DE",    # Merck KGaA – Deutsche Börse (separate company from MRK US)
-    "TTE_EUR":  "TTE.P",     # TotalEnergies – Paris (merged into TTE)
+    "TTE_EUR":  "TTE.PA",    # TotalEnergies – Paris (merged into TTE)
     "WMT_EUR":  "WMT.DE",    # Walmart – Deutsche Börse (merged into WMT)
 }
 
