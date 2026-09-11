@@ -1,0 +1,17 @@
+# Install with: pip install -r requirements.txt -r requirements-dev.txt
+
+# Testing
+pytest>=8.0
+pytest-asyncio>=0.23
+pytest-cov>=5.0
+
+# Linting / formatting
+ruff>=0.4
+
+# Type-checking
+mypy>=1.10
+pandas-stubs>=2.2
+types-requests
+
+# Notebook hygiene — strips outputs before commit
+nbstripout>=0.7

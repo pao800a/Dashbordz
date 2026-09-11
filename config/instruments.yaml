@@ -1,0 +1,185 @@
+# Hand-maintained fallback sector/asset-class map for instruments where IBKR
+# returns blank ContractDetails fields (common for ETFs).
+#
+# Format:
+#   SYMBOL:
+#     asset_class: EQUITY | ETF | BOND | COMMODITY | REIT | CASH | OTHER
+#     industry: "<IBKR-style string>"     # optional
+#     category: "<IBKR-style string>"     # optional
+#     long_name: "<display name>"         # optional
+#
+# Resolution order for InstrumentMeta:
+#   1. IBKR ContractDetails (industry/category from reqContractDetailsAsync)
+#   2. This file
+#   3. "Unknown" with source="unknown"
+#
+# Bond ETFs and treasuries should set asset_class: BOND so the sector-overlap
+# logic maps them correctly instead of falling into "Unknown".
+
+# ── US broad market ───────────────────────────────────────────────────────────
+SPY:
+  asset_class: ETF
+  industry: "Diversified Equity"
+  category: "Broad Market"
+  long_name: "SPDR S&P 500 ETF Trust"
+
+QQQ:
+  asset_class: ETF
+  industry: "Technology"
+  category: "Large Cap Growth"
+  long_name: "Invesco QQQ Trust"
+
+IWM:
+  asset_class: ETF
+  industry: "Diversified Equity"
+  category: "Small Cap Blend"
+  long_name: "iShares Russell 2000 ETF"
+
+VTI:
+  asset_class: ETF
+  industry: "Diversified Equity"
+  category: "Broad Market"
+  long_name: "Vanguard Total Stock Market ETF"
+
+# ── International ─────────────────────────────────────────────────────────────
+VWCE:
+  asset_class: ETF
+  industry: "Diversified Equity"
+  category: "World"
+  long_name: "Vanguard FTSE All-World UCITS ETF"
+
+EFA:
+  asset_class: ETF
+  industry: "Diversified Equity"
+  category: "International Developed"
+  long_name: "iShares MSCI EAFE ETF"
+
+EEM:
+  asset_class: ETF
+  industry: "Diversified Equity"
+  category: "Emerging Markets"
+  long_name: "iShares MSCI Emerging Markets ETF"
+
+ACWI:
+  asset_class: ETF
+  industry: "Diversified Equity"
+  category: "World"
+  long_name: "iShares MSCI ACWI ETF"
+
+# ── Fixed income / bond funds (asset_class: BOND) ─────────────────────────────
+AGG:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "Core Bond"
+  long_name: "iShares Core U.S. Aggregate Bond ETF"
+
+BND:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "Core Bond"
+  long_name: "Vanguard Total Bond Market ETF"
+
+TLT:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "Long-Term Government"
+  long_name: "iShares 20+ Year Treasury Bond ETF"
+
+IEF:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "Intermediate Government"
+  long_name: "iShares 7-10 Year Treasury Bond ETF"
+
+SHY:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "Short-Term Government"
+  long_name: "iShares 1-3 Year Treasury Bond ETF"
+
+GOVT:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "Government"
+  long_name: "iShares U.S. Treasury Bond ETF"
+
+LQD:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "Corporate Bond"
+  long_name: "iShares iBoxx $ Investment Grade Corporate Bond ETF"
+
+HYG:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "High Yield"
+  long_name: "iShares iBoxx $ High Yield Corporate Bond ETF"
+
+VGLT:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "Long-Term Government"
+  long_name: "Vanguard Long-Term Treasury ETF"
+
+VGIT:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "Intermediate Government"
+  long_name: "Vanguard Intermediate-Term Treasury ETF"
+
+VGSH:
+  asset_class: BOND
+  industry: "Fixed Income"
+  category: "Short-Term Government"
+  long_name: "Vanguard Short-Term Treasury ETF"
+
+# ── REITs ─────────────────────────────────────────────────────────────────────
+VNQ:
+  asset_class: REIT
+  industry: "Real Estate"
+  category: "Diversified REIT"
+  long_name: "Vanguard Real Estate ETF"
+
+# ── Commodities ───────────────────────────────────────────────────────────────
+GLD:
+  asset_class: COMMODITY
+  industry: "Precious Metals"
+  category: "Gold"
+  long_name: "SPDR Gold Shares"
+
+IAU:
+  asset_class: COMMODITY
+  industry: "Precious Metals"
+  category: "Gold"
+  long_name: "iShares Gold Trust"
+
+# ── Sector ETFs ───────────────────────────────────────────────────────────────
+XLK:
+  asset_class: ETF
+  industry: "Technology"
+  category: "Sector"
+  long_name: "Technology Select Sector SPDR Fund"
+
+XLF:
+  asset_class: ETF
+  industry: "Financial Services"
+  category: "Sector"
+  long_name: "Financial Select Sector SPDR Fund"
+
+XLE:
+  asset_class: ETF
+  industry: "Energy"
+  category: "Sector"
+  long_name: "Energy Select Sector SPDR Fund"
+
+XLV:
+  asset_class: ETF
+  industry: "Healthcare"
+  category: "Sector"
+  long_name: "Health Care Select Sector SPDR Fund"
+
+XLC:
+  asset_class: ETF
+  industry: "Communication Services"
+  category: "Sector"
+  long_name: "Communication Services Select Sector SPDR Fund"

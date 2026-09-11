@@ -1,0 +1,19 @@
+# Normalise line endings to LF in the repo; check out as LF everywhere.
+# This prevents CRLF in shell scripts (which would break Git Bash with
+# "$'\r': command not found") and keeps parquet files binary-clean.
+* text=auto eol=lf
+
+# Shell scripts MUST be LF — a CRLF hook script silently fails in Git Bash.
+*.sh text eol=lf
+
+# Python
+*.py text eol=lf
+*.pyi text eol=lf
+
+# Binary files — never mangle
+*.parquet binary
+*.png binary
+*.jpg binary
+*.ico binary
+*.gz binary
+*.zip binary

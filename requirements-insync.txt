@@ -1,0 +1,12 @@
+# Optional fallback: use ib_insync instead of ib_async.
+#
+# WARNING: ib_insync 0.9.86 is unmaintained (original author passed away in
+# 2024; last release classifiers stop at Python 3.11). It depends on
+# nest_asyncio, which is NOT compatible with this project's event-loop
+# architecture (dedicated daemon thread + run_coroutine_threadsafe).
+# This file is provided for reference only; the fallback is NOT guaranteed
+# to work on Python 3.12+.
+#
+# If you want to try it, set BACKEND=ib_insync in .env and run:
+#   pip install -r requirements.txt -r requirements-insync.txt
+ib_insync>=0.9.86
